@@ -5,6 +5,7 @@ A customized fork of Ghost's official [Source](https://github.com/TryGhost/Sourc
 **Customizations** (isolated in [`assets/css/custom.css`](assets/css/custom.css) + [`partials/typography/bauhaus.hbs`](partials/typography/bauhaus.hbs), so upstream merges stay clean):
 - Bauhaus display font for every site title (header brand + both footer titles)
 - Extra headspace inside the accent-coloured footer block
+- No home-page subscribe panel: with the Highlight or Magazine header, upstream adds one once there are 7+ posts, repeating the footer signup directly above it
 
 **Branches & deploy**
 - `timmassey-custom` holds the customizations (working branch); `main` tracks upstream.

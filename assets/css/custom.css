@@ -28,3 +28,21 @@
 .gh-navigation-logo {
     letter-spacing: 0.01em;
 }
+
+/* 3. No home-page subscribe panel ------------------------------------------
+   With the Highlight or Magazine header, home.hbs adds a subscribe panel
+   (components/cta.hbs) once there are 7+ posts. It repeats the footer's
+   signup block word for word, directly above it, so it reads as a second
+   footer. The footer signup stays. Needs the upstream selector plus
+   `.gh-outer` to outrank `.gh-header:is(…) + .gh-cta` (import is inlined
+   first). */
+.gh-header:is(.is-highlight, .is-magazine) + .gh-cta.gh-outer {
+    display: none;
+}
+
+/* The hidden panel still matches `:is(.gh-featured, .gh-cta) + .gh-container`
+   upstream, which shrinks the gap above the post list. Restore the stock
+   `.gh-container` 64px so 7+ posts look the same as 6. */
+.gh-header:is(.is-highlight, .is-magazine) + .gh-cta.gh-outer + .gh-container {
+    margin-top: 64px;
+}
