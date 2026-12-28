@@ -1,8 +1,11 @@
 name: Sync upstream releases
 
 # Weekly check for a new TryGhost/Source release. If one exists that isn't yet
-# in timmassey-custom, merge it on a branch, rebuild, run gscan, and open a PR
-# for review. It never deploys — you review, then tag to ship.
+# in timmassey-custom, merge it on an upstream-sync/<tag> branch, rebuild, run
+# gscan and push the branch. The job then fails on purpose, so that GitHub sends
+# an email saying a release is ready. It never opens the pull request (Actions
+# isn't allowed to in this repo), never overwrites an existing branch, and never
+# deploys. You open the pull request, review, then tag to ship.
 
 on:
   schedule:
@@ -11,7 +14,7 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
+  pull-requests: read
 
 jobs:
   sync:
@@ -47,69 +50,77 @@ jobs:
             echo "New upstream release to sync: $TAG"
           fi
 
-      - name: Check for an existing open PR
+      - name: Check for an existing branch or PR
         id: pr
         if: steps.up.outputs.needed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.up.outputs.tag }}
         run: |
-          BRANCH="upstream-sync/${{ steps.up.outputs.tag }}"
+          BRANCH="upstream-sync/$TAG"
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-          COUNT=$(gh pr list --head "$BRANCH" --state open --json number --jq 'length')
-          echo "exists=$COUNT" >> "$GITHUB_OUTPUT"
-          [ "$COUNT" != "0" ] && echo "A sync PR for ${{ steps.up.outputs.tag }} is already open." || true
+          # --repo matters: with an "upstream" remote present, gh would
+          # otherwise look in TryGhost/Source instead of this fork.
+          COUNT=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq 'length')
+          echo "open=$COUNT" >> "$GITHUB_OUTPUT"
+          if [ "$COUNT" != "0" ]; then echo "A sync PR for $TAG is already open."; fi
+          if [ -n "$(git ls-remote --heads origin "refs/heads/$BRANCH")" ]; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "$BRANCH already exists - leaving it alone."
+          else
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Merge, rebuild, validate
         id: merge
-        if: steps.up.outputs.needed == 'true' && steps.pr.outputs.exists == '0'
+        if: steps.up.outputs.needed == 'true' && steps.pr.outputs.open == '0' && steps.pr.outputs.pushed == 'false'
+        env:
+          TAG: ${{ steps.up.outputs.tag }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
         run: |
           set +e
-          git checkout -b "${{ steps.pr.outputs.branch }}"
-          git merge --no-edit "${{ steps.up.outputs.tag }}"
+          git checkout -b "$BRANCH"
+          git merge --no-edit "$TAG"
           if [ $? -ne 0 ]; then
+            echo "files=$(git diff --name-only --diff-filter=U | paste -sd ' ' -)" >> "$GITHUB_OUTPUT"
             git add -A
-            git commit --no-verify -m "merge upstream ${{ steps.up.outputs.tag }} (CONFLICTS - resolve before merging)"
+            git commit --no-verify -m "merge upstream $TAG (CONFLICTS - resolve before merging)"
             echo "status=conflicts" >> "$GITHUB_OUTPUT"
-            git push -f -u origin "${{ steps.pr.outputs.branch }}"
-            exit 0
+            git push -u origin "$BRANCH"
+            exit $?
           fi
           pnpm install
           pnpm build
           pnpm test:ci
           GSCAN=$?
           git add -A
-          git commit --no-verify -m "chore: rebuild assets after merging upstream ${{ steps.up.outputs.tag }}" || echo "no asset changes to commit"
+          git commit --no-verify -m "chore: rebuild assets after merging upstream $TAG" || echo "no asset changes to commit"
           if [ $GSCAN -eq 0 ]; then echo "status=clean" >> "$GITHUB_OUTPUT"; else echo "status=gscan-failed" >> "$GITHUB_OUTPUT"; fi
-          git push -f -u origin "${{ steps.pr.outputs.branch }}"
+          git push -u origin "$BRANCH"
 
-      - name: Open pull request
-        if: steps.up.outputs.needed == 'true' && steps.pr.outputs.exists == '0'
+      - name: Release ready - open a pull request
+        if: steps.up.outputs.needed == 'true' && steps.pr.outputs.open == '0'
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.up.outputs.tag }}
           BRANCH: ${{ steps.pr.outputs.branch }}
           STATUS: ${{ steps.merge.outputs.status }}
+          FILES: ${{ steps.merge.outputs.files }}
         run: |
           case "$STATUS" in
-            clean)        HEADLINE="Merged cleanly, assets rebuilt, gscan passed." ;;
-            gscan-failed) HEADLINE="Merged cleanly, but gscan FAILED - review before deploying." ;;
-            conflicts)    HEADLINE="Merge CONFLICTS - check out the sync branch, resolve, rebuild, and push." ;;
+            clean)        HEADLINE="It merged cleanly, the assets are rebuilt and gscan passed." ;;
+            gscan-failed) HEADLINE="It merged cleanly, but the build or gscan FAILED. Fix that on the branch first." ;;
+            conflicts)    HEADLINE="It has merge CONFLICTS in: $FILES. Resolve them on the branch and run pnpm build first." ;;
+            *)            HEADLINE="The branch was pushed by an earlier run and has no open pull request yet." ;;
           esac
-          STATIC=$(cat <<'EOF'
-          Automated by `.github/workflows/sync-upstream.yml` - a weekly check for new [TryGhost/Source](https://github.com/TryGhost/Source) releases. **This does not deploy.**
-
-          ### After you merge this PR
-          Pull `timmassey-custom`, then tag to ship to production:
-          ```bash
-          git pull
-          git tag __TAG__-tm1 && git push origin __TAG__-tm1
-          ```
-          EOF
-          )
-          BODY="${HEADLINE}
-
-          ${STATIC}"
-          BODY="${BODY//__TAG__/$TAG}"
-          printf '%s\n' "$BODY" > /tmp/pr-body.md
-          gh pr create --base timmassey-custom --head "$BRANCH" \
-            --title "Sync upstream $TAG" --body-file /tmp/pr-body.md
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/timmassey-custom...$BRANCH?expand=1"
+          {
+            echo "### Source $TAG is ready on \`$BRANCH\`"
+            echo
+            echo "$HEADLINE"
+            echo
+            echo "1. [Open the pull request]($URL)."
+            echo "2. Merge it with **Create a merge commit**. A squash or rebase loses the link to $TAG, and this job would report the same release every week."
+            echo "3. To ship: \`git pull\`, then \`git tag $TAG-tm1 && git push origin $TAG-tm1\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Source $TAG is ready, open a pull request::$HEADLINE $URL"
+          exit 1
