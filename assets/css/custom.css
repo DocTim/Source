@@ -7,8 +7,11 @@
    Stock Source gives the accent footer block no internal top padding, so the
    site title sits flush to the top edge. Add breathing room inside the block.
    Note: `.gh-outer` applies `padding: 0 …` to the footer, so this needs the
-   extra `.gh-outer` class to win on specificity (import is inlined at the top). */
-.gh-footer.gh-outer {
+   extra `.gh-outer` class to win on specificity (import is inlined at the top).
+   Since 1.7.7 upstream pads `.gh-footer.has-accent-color` itself, with equal
+   specificity and later in the file, so the accent variant is listed too. */
+.gh-footer.gh-outer,
+.gh-footer.gh-outer.has-accent-color {
     padding-top: 80px;
 }
 
